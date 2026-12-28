@@ -85,7 +85,10 @@ def build_mcp_server(app: FastAPI) -> FastMCP:
         review. Approving finalizes the case. Rejecting does NOT terminate
         it — it re-drafts the plan via Bedrock (one more LLM call) and
         returns the case to AWAITING_HUMAN_REVIEW with an incremented
-        revision count, up to a small revision cap before it escalates."""
+        revision count, up to a small revision cap before it escalates.
+
+        Returns a 403 error when the deployment reserves sign-off for human
+        reviewers; a person must then decide through the REST API."""
         path = "approve" if approved else "reject"
         resp = await app.state.mcp_http_client.post(
             f"/api/v1/remediation/{case_id}/{path}", json={"notes": notes}

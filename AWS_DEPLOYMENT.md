@@ -469,9 +469,7 @@ does all three in one flow when you pick "Application Load Balancer":
      rule: `aws ec2 authorize-security-group-ingress --group-id <sg-id> --protocol tcp
      --port 8000 --source-group <sg-id>`.
    - Load balancer: Application Load Balancer → create new → target group health check
-     path **`/docs`** (there's no dedicated `/healthz` route yet — FastAPI's
-     auto-generated `/docs` returns 200 once the app is up, confirmed in the local
-     container smoke test).
+     path **`/healthz`** (`app/api/health.py`; it needs no API key).
 3. Create. Wait for the service to reach `RUNNING` / target group `healthy`.
 
 Get the ALB's public DNS name from the console (or `aws elbv2 describe-load-balancers`) —
