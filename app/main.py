@@ -42,6 +42,12 @@ async def lifespan(app: FastAPI):
             "Expected for local runs; never for a deployed task."
         )
 
+    if not settings.reviewer_api_key:
+        logger.warning(
+            "REVIEWER_API_KEY is not set — any caller with API_KEY, including an MCP "
+            "agent, can approve remediation plans."
+        )
+
     logger.info(
         "startup complete",
         extra={"model_version": app.state.risk_model.model_version},

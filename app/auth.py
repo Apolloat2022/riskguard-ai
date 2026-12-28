@@ -130,6 +130,18 @@ class ApiKeyAuthMiddleware:
         await response(scope, receive, send)
 
 
+def is_reviewer(presented: str | None) -> bool:
+    """True if approve/reject may proceed: the reviewer key matches, or none is
+    configured. The MCP tools never send this header, so once the key is set an
+    MCP client can open and read cases but cannot sign them off."""
+    expected = settings.reviewer_api_key
+    if not expected:
+        return True
+    return presented is not None and secrets.compare_digest(
+        presented.encode("utf-8", "surrogateescape"), expected.encode("utf-8", "surrogateescape")
+    )
+
+
 class InternalAuth(httpx.Auth):
     """Credential for the in-process MCP -> REST client.
 

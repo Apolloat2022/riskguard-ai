@@ -77,6 +77,8 @@ def register_exception_handlers(app) -> None:
         logger.error(
             "%s: %s", exc.error_code, exc.message,
             extra={"error_code": exc.error_code, "request_id": request_id},
+            # The cause can hold SQL and parameters: log it, never return it.
+            exc_info=exc.__cause__,
         )
         return JSONResponse(
             status_code=exc.http_status,

@@ -25,6 +25,7 @@ _STATE_RATE_CAP_BPS = {"CA": 400, "NY": 350, "TX": 300}
 _STATE_FORBEARANCE_CAP_MONTHS = {"CA": 15, "NY": 12, "TX": 12}
 _DEFAULT_RATE_CAP_BPS = 300
 _DEFAULT_FORBEARANCE_CAP_MONTHS = 12
+_TERM_EXTENSION_CAP_MONTHS = 24  # underwriting_general.md section 2, all states
 
 _RETRIEVAL_QUERY = "loan restructuring rate reduction forbearance disclosure requirements"
 
@@ -32,6 +33,11 @@ _SECTION_PATTERN = re.compile(
     r"^(RATE_REDUCTION_BPS|FORBEARANCE_MONTHS|TERM_EXTENSION_MONTHS|POLICY_CITATION|SUMMARY):\s*(.*)$",
     re.MULTILINE,
 )
+
+
+# The whole value must be one number, optionally with its unit. "4,500" or
+# "400-600" must not be read as 4 or 400 and slip under a cap.
+_LIMIT_PATTERN = re.compile(r"(\d+)\s*(?:bps|basis points?|months?)?\.?", re.IGNORECASE)
 
 
 def retrieve_context(state: AgentState) -> AgentState:
@@ -59,22 +65,20 @@ def plan_remediation(state: AgentState) -> AgentState:
 def _parse_plan(plan_text: str | None) -> dict | None:
     if not plan_text:
         return None
-    fields: dict[str, str] = {
-        match.group(1): match.group(2).strip() for match in _SECTION_PATTERN.finditer(plan_text)
-    }
+    matches = [(m.group(1), m.group(2).strip()) for m in _SECTION_PATTERN.finditer(plan_text)]
+    fields: dict[str, str] = dict(matches)
     if not fields:
         return None
 
     def _to_int(key: str) -> int | None:
-        raw = fields.get(key)
-        if raw is None:
-            return None
-        digits = re.search(r"-?\d+", raw)
-        return int(digits.group()) if digits else None
+        match = _LIMIT_PATTERN.fullmatch(fields.get(key, ""))
+        return int(match.group(1)) if match else None
 
     return {
         "rate_reduction_bps": _to_int("RATE_REDUCTION_BPS"),
         "forbearance_months": _to_int("FORBEARANCE_MONTHS"),
+        "term_extension_months": _to_int("TERM_EXTENSION_MONTHS"),
+        "repeated_fields": sorted({k for k, _ in matches if [m[0] for m in matches].count(k) > 1}),
         "policy_citation": fields.get("POLICY_CITATION", "").strip() or None,
         "summary": fields.get("SUMMARY", "").strip() or None,
     }
@@ -92,6 +96,14 @@ def compliance_check(state: AgentState) -> AgentState:
         if not parsed.get("summary"):
             issues.append("Draft is missing a customer-facing SUMMARY.")
 
+        if parsed["repeated_fields"]:
+            issues.append(f"Draft repeats fields: {', '.join(parsed['repeated_fields'])}.")
+
+        # Fail closed: a limit that cannot be read has not been checked.
+        for key in ("rate_reduction_bps", "forbearance_months", "term_extension_months"):
+            if parsed[key] is None:
+                issues.append(f"{key.upper()} must be a single whole number, 0 or greater.")
+
         rate_cap = _STATE_RATE_CAP_BPS.get(state["state_code"], _DEFAULT_RATE_CAP_BPS)
         rate_bps = parsed.get("rate_reduction_bps")
         if rate_bps is not None and rate_bps > rate_cap:
@@ -108,6 +120,13 @@ def compliance_check(state: AgentState) -> AgentState:
             issues.append(
                 f"Proposed forbearance {forbearance_months} months exceeds the "
                 f"{state['state_code']} cap of {forbearance_cap} months."
+            )
+
+        term_months = parsed["term_extension_months"]
+        if term_months is not None and term_months > _TERM_EXTENSION_CAP_MONTHS:
+            issues.append(
+                f"Proposed term extension {term_months} months exceeds the general "
+                f"cap of {_TERM_EXTENSION_CAP_MONTHS} months."
             )
 
     if not issues:
@@ -145,7 +164,10 @@ def human_review(state: AgentState) -> AgentState:
 
 
 def route_human_decision(state: AgentState) -> str:
-    return "approved" if state["human_approved"] else "denied"
+    if state["human_approved"]:
+        return "approved"
+    # Same bound as the compliance loop: every redraft is a paid model call.
+    return "exhausted" if state["revision_count"] >= _MAX_REVISIONS else "denied"
 
 
 def finalize(state: AgentState) -> AgentState:

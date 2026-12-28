@@ -163,6 +163,8 @@ async def test_happy_path_pauses_then_approves(db, case_id):
         for expected in ("RETRIEVE_CONTEXT", "PLAN_REMEDIATION", "COMPLIANCE_CHECK", "FINALIZE"):
             assert expected in actions
         assert any(a.startswith("STATUS_") for a in actions)
+        decision = next(row for row in logs if row.action == "HUMAN_APPROVED")
+        assert decision.actor == "human_reviewer"
     finally:
         agent_llm.set_client(None)
 
@@ -199,6 +201,29 @@ async def test_human_denial_triggers_revision_then_approves(db, case_id):
         async with db() as session:
             case = await session.get(RemediationCase, uuid.UUID(case_id))
             assert case.status == "APPROVED"
+    finally:
+        agent_llm.set_client(None)
+
+
+async def test_repeated_human_denials_escalate(db, case_id):
+    agent_llm.set_client(FakeAnthropicClient([_COMPLIANT_CA_PLAN]))
+    try:
+        await run_case(case_id, db)
+        for _ in range(4):  # three redrafts, then the cap
+            await run_case(case_id, db, resume={"approved": False, "notes": "Not acceptable."})
+
+        async with db() as session:
+            case = await session.get(RemediationCase, uuid.UUID(case_id))
+            assert case.status == "ESCALATED"
+            assert case.revision_count == 3
+            rejections = (
+                await session.execute(
+                    select(AuditLog).where(
+                        AuditLog.entity_id == case_id, AuditLog.action == "HUMAN_REJECTED"
+                    )
+                )
+            ).scalars().all()
+        assert [r.detail for r in rejections] == [{"notes": "Not acceptable."}] * 4
     finally:
         agent_llm.set_client(None)
 

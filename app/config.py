@@ -33,6 +33,12 @@ class Settings(BaseSettings):
     # internet-reachable deployment must set API_KEY.
     api_key: str | None = None
 
+    # Second secret, required on approve/reject only (header X-Reviewer-Key).
+    # API_KEY is held by every client, MCP agents included, so on its own it
+    # lets an agent approve the plan it asked for. Unset keeps that behaviour;
+    # app/main.py logs a warning at startup.
+    reviewer_api_key: str | None = None
+
     log_level: str = "INFO"
 
 
