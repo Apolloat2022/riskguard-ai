@@ -97,6 +97,26 @@ async def test_full_remediation_flow_via_mcp_tools(api_client, high_risk_custome
         assert _tool_result_json(result)["status"] == "APPROVED"
 
 
+async def test_mcp_client_cannot_approve_when_a_reviewer_key_is_set(
+    api_client, high_risk_customer_id, monkeypatch
+):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "reviewer_api_key", "reviewer-secret")
+    async with _mcp_session(api_client) as session:
+        result = await session.call_tool("assess_loan_risk", {"customer_id": high_risk_customer_id})
+        case_id = _tool_result_json(result)["remediation_case_id"]
+        await _wait_for_status(session, case_id, "AWAITING_HUMAN_REVIEW")
+
+        result = await session.call_tool(
+            "resume_remediation_case", {"case_id": case_id, "approved": True}
+        )
+        assert result.isError is True
+        assert "403" in result.content[0].text
+        still = await session.call_tool("get_remediation_case", {"case_id": case_id})
+        assert _tool_result_json(still)["status"] == "AWAITING_HUMAN_REVIEW"
+
+
 async def test_resume_remediation_case_409_when_not_awaiting_review(
     api_client, db, high_risk_customer_id
 ):

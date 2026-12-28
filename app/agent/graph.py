@@ -67,7 +67,7 @@ def _build_graph() -> StateGraph:
     graph.add_conditional_edges(
         "human_review",
         route_human_decision,
-        {"approved": "finalize", "denied": "plan_remediation"},
+        {"approved": "finalize", "denied": "plan_remediation", "exhausted": "escalate"},
     )
     graph.add_edge("finalize", END)
     graph.add_edge("escalate", END)
@@ -165,6 +165,18 @@ async def _build_initial_state(
     )
 
 
+def _human_decision_log(case_id: str, resume: dict) -> AuditLog:
+    """The sign-off itself. Without this row the trail shows that human_review
+    ran, but not what the reviewer decided or why."""
+    return AuditLog(
+        entity_type="remediation_case",
+        entity_id=case_id,
+        action="HUMAN_APPROVED" if resume.get("approved") else "HUMAN_REJECTED",
+        actor="human_reviewer",
+        detail={"notes": resume.get("notes")},
+    )
+
+
 async def run_case(
     case_id: str,
     session_factory: async_sessionmaker[AsyncSession],
@@ -184,6 +196,9 @@ async def run_case(
 
     session = session_factory()
     try:
+        if resume is not None:
+            session.add(_human_decision_log(case_id, resume))
+
         last_node: str | None = None
         interrupted = False
 
@@ -236,6 +251,8 @@ async def run_case(
         async with session_factory() as failure_session:
             case = await failure_session.get(RemediationCase, uuid.UUID(case_id))
             if case is not None:
+                if resume is not None:  # the rollback above discarded the first copy
+                    failure_session.add(_human_decision_log(case_id, resume))
                 case.status = "ESCALATED"
                 case.resolved_at = datetime.now(UTC)
                 case.compliance_notes = f"Workflow failed: {exc}"

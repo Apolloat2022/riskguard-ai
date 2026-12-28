@@ -13,6 +13,9 @@ import asyncio
 import uuid
 from decimal import Decimal
 
+from sqlalchemy import func, select
+
+from app.config import settings
 from app.db.models import RemediationCase, RiskAssessment
 
 
@@ -117,3 +120,32 @@ async def test_approve_409_when_not_awaiting_review(api_client, db, high_risk_cu
 
     resp = await api_client.post(f"/api/v1/remediation/{case_id}/approve")
     assert resp.status_code == 409
+
+
+async def test_reviewer_key_guards_the_decision_only(api_client, high_risk_customer_id, monkeypatch):
+    monkeypatch.setattr(settings, "reviewer_api_key", "reviewer-secret")
+    resp = await api_client.post(f"/api/v1/risk-assessment/{high_risk_customer_id}")
+    case_id = resp.json()["remediation_case_id"]
+    await _wait_for_status(api_client, case_id, "AWAITING_HUMAN_REVIEW")  # reading needs no key
+
+    url = f"/api/v1/remediation/{case_id}/approve"
+    assert (await api_client.post(url)).status_code == 403
+    assert (await api_client.post(url, headers={"X-Reviewer-Key": "wrong"})).status_code == 403
+    resp = await api_client.post(url, headers={"X-Reviewer-Key": "reviewer-secret"})
+    assert resp.json()["status"] == "APPROVED"
+
+
+async def test_409_while_another_decision_is_in_progress(api_client, db, high_risk_customer_id):
+    resp = await api_client.post(f"/api/v1/risk-assessment/{high_risk_customer_id}")
+    case_id = resp.json()["remediation_case_id"]
+    await _wait_for_status(api_client, case_id, "AWAITING_HUMAN_REVIEW")
+
+    url = f"/api/v1/remediation/{case_id}/approve"
+    async with db() as other:  # stands in for a second request mid-decision
+        assert await other.scalar(
+            select(func.pg_try_advisory_xact_lock(func.hashtextextended(case_id, 0)))
+        )
+        resp = await api_client.post(url)
+        assert resp.status_code == 409
+        assert "in progress" in resp.json()["detail"]
+    assert (await api_client.post(url)).json()["status"] == "APPROVED"

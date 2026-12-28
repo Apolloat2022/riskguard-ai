@@ -1,6 +1,7 @@
 # Build Status
 
-_Last updated: 2026-07-14_
+_Last updated: 2026-07-14. This is a record of the original build; later changes are in
+[`CHANGELOG.md`](./CHANGELOG.md)._
 
 ## Summary
 
@@ -81,7 +82,8 @@ session/conversation doesn't carry over.
   49) is engineered high-risk. Customer 28 has already been exercised through the full
   risk-assessment → remediation-case → agent-pause → approve flow, including with a real
   Bedrock-drafted remediation plan.
-- The local venv (`.venv/`) was built with **Python 3.11** via `py -3.11`, not the system
+- **Python 3.12 is now required** (`>=3.12,<3.13`). The original local venv was built with
+  Python 3.11 via `py -3.11`, not the system
   `python` (which resolves to 3.14 — too new for reliable XGBoost/scikit-learn wheels).
 - AWS CLI v2 is installed at `C:\Program Files\Amazon\AWSCLIV2\` — needed admin rights to
   install (the installer's default machine-wide install fails silently with error 1925

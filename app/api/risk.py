@@ -128,7 +128,7 @@ async def create_risk_assessment(
 
         await session.commit()
     except OperationalError as exc:
-        raise DatabaseUnavailableError(f"database unavailable: {exc}") from exc
+        raise DatabaseUnavailableError("database unavailable") from exc
 
     if remediation_case_id is not None:
         # Fired only after commit — the case row must exist before the
@@ -171,7 +171,7 @@ async def get_latest_risk_assessment(
         )
         remediation_case_id = (await session.execute(case_stmt)).scalar_one_or_none()
     except OperationalError as exc:
-        raise DatabaseUnavailableError(f"database unavailable: {exc}") from exc
+        raise DatabaseUnavailableError("database unavailable") from exc
 
     return RiskAssessmentResponse(
         customer_id=customer_id,

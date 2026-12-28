@@ -14,11 +14,14 @@ from __future__ import annotations
 import logging
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Security
+from fastapi.security import APIKeyHeader
+from sqlalchemy import func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.graph import run_case
+from app.auth import is_reviewer
 from app.db.engine import get_session
 from app.db.models import RemediationCase
 from app.exceptions import DatabaseUnavailableError
@@ -27,6 +30,14 @@ from app.schemas import RemediationCaseResponse, RemediationDecisionRequest
 
 router = APIRouter(prefix="/api/v1/remediation", tags=["remediation"])
 logger = logging.getLogger(__name__)
+
+
+_reviewer_key = APIKeyHeader(name="X-Reviewer-Key", scheme_name="ReviewerKey", auto_error=False)
+
+
+def require_reviewer(key: str | None = Security(_reviewer_key)) -> None:
+    if not is_reviewer(key):
+        raise HTTPException(status_code=403, detail="reviewer key required to approve or reject")
 
 
 def _to_response(case: RemediationCase) -> RemediationCaseResponse:
@@ -57,7 +68,7 @@ async def get_remediation_case(
     try:
         case = await _get_case_or_404(session, case_id)
     except OperationalError as exc:
-        raise DatabaseUnavailableError(f"database unavailable: {exc}") from exc
+        raise DatabaseUnavailableError("database unavailable") from exc
     return _to_response(case)
 
 
@@ -71,6 +82,18 @@ async def _resume_case(
 ) -> RemediationCaseResponse:
     bind_context(case_id=str(case_id))
     try:
+        # One decision at a time per case. Without this, a simultaneous approve
+        # and reject both pass the status check below and both resume the graph.
+        # The lock lasts until this session's transaction ends, i.e. past
+        # run_case (which commits through a session of its own), and Postgres
+        # frees it if the process dies.
+        locked = await session.scalar(
+            select(func.pg_try_advisory_xact_lock(func.hashtextextended(str(case_id), 0)))
+        )
+        if not locked:
+            raise HTTPException(
+                status_code=409, detail=f"case {case_id} already has a decision in progress"
+            )
         case = await _get_case_or_404(session, case_id)
         if case.status != "AWAITING_HUMAN_REVIEW":
             raise HTTPException(
@@ -78,7 +101,7 @@ async def _resume_case(
                 detail=f"case {case_id} is not awaiting human review (status={case.status})",
             )
     except OperationalError as exc:
-        raise DatabaseUnavailableError(f"database unavailable: {exc}") from exc
+        raise DatabaseUnavailableError("database unavailable") from exc
 
     session_factory = request.app.state.session_factory
     await run_case(str(case_id), session_factory, resume={"approved": approved, "notes": notes})
@@ -88,11 +111,15 @@ async def _resume_case(
         # `case` is stale (expire_on_commit=False); force a re-read.
         await session.refresh(case)
     except OperationalError as exc:
-        raise DatabaseUnavailableError(f"database unavailable: {exc}") from exc
+        raise DatabaseUnavailableError("database unavailable") from exc
     return _to_response(case)
 
 
-@router.post("/{case_id}/approve", response_model=RemediationCaseResponse)
+@router.post(
+    "/{case_id}/approve",
+    response_model=RemediationCaseResponse,
+    dependencies=[Depends(require_reviewer)],
+)
 async def approve_remediation_case(
     case_id: uuid.UUID,
     request: Request,
@@ -102,7 +129,11 @@ async def approve_remediation_case(
     return await _resume_case(case_id, request, session, approved=True, notes=body.notes)
 
 
-@router.post("/{case_id}/reject", response_model=RemediationCaseResponse)
+@router.post(
+    "/{case_id}/reject",
+    response_model=RemediationCaseResponse,
+    dependencies=[Depends(require_reviewer)],
+)
 async def reject_remediation_case(
     case_id: uuid.UUID,
     request: Request,

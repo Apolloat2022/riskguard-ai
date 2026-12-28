@@ -3,13 +3,14 @@
 Enterprise risk analytics & automated remediation platform. Scores loan customers for
 default risk with a trained XGBoost pipeline, and for high-risk customers, kicks off a
 stateful LangGraph agent that retrieves the applicable policy documents (parent-child RAG),
-drafts a remediation plan via Claude Sonnet 5 (Amazon Bedrock), runs it through a
+drafts a remediation plan via Claude Sonnet 4.5 (Amazon Bedrock, set by `BEDROCK_MODEL_ID`), runs it through a
 deterministic compliance check, and pauses for human (compliance-officer) sign-off before
 finalizing. The same workflow is also exposed as an MCP server, so any MCP-speaking AI
 client (Claude Desktop, Cursor, etc.) can call it directly instead of going through the
 REST API.
 
-See [`PLAN.md`](./PLAN.md) for the full architectural blueprint this was built from.
+See [`PLAN.md`](./PLAN.md) for the full architectural blueprint this was built from, and
+[`CHANGELOG.md`](./CHANGELOG.md) for what changed since.
 
 ## Architecture
 
@@ -25,11 +26,11 @@ See [`PLAN.md`](./PLAN.md) for the full architectural blueprint this was built f
 │  - impute/scale   │           │  assessment/{id}     │            │ A. retrieve_context     │
 │  - class imbal.   │           │        │             │            │    (parent-child RAG)   │
 │  - XGBoost        │           │   CTE query          │            │ B. plan_remediation     │
-│  - F1/P/R/ROC-AUC │           │        │             │            │    (Bedrock Sonnet 5)   │
+│  - F1/P/R/ROC-AUC │           │        │             │            │    (Bedrock Sonnet 4.5) │
 └──────────────────┘           │   Neon Postgres      │◀──────────│ C. compliance_check     │
                                 │  - customers         │  persist   │ D. human_review         │
                                 │  - risk_assessments  │  state +   │    ⏸ interrupt()        │
-                                │  - remediation_cases │  audit     │    (MemorySaver ckpt)   │
+                                │  - remediation_cases │  audit     │    (checkpointed)       │
                                 │  - audit_logs        │            │ E. finalize / escalate  │
                                 └──────────────────────┘            └─────────────────────────┘
                                          ▲                                     ▲
@@ -46,6 +47,25 @@ same request path shown in the diagram — `assess_loan_risk`, `get_remediation_
 `compliance://regulations/{state}` resource serves the same policy corpus the RAG
 retriever draws from. See `app/mcp/server.py`.
 
+### Workflow and its limits
+
+```
+retrieve_context → plan_remediation → compliance_check ─ passed ───→ human_review ─ approved → finalize
+                        ▲                   │                             │
+                        ├── needs revision ─┤                             │
+                        └── rejected by a person ─────────────────────────┤
+                                            └─ 3 revisions used ──────────┴──→ escalate
+```
+
+| Rule | Enforced in |
+|---|---|
+| Rate, forbearance and term must each be one whole number, or the plan goes back | `compliance_check` |
+| State caps on rate and forbearance; 24-month cap on term extension | `compliance_check` |
+| 3 revisions in total, whether asked for by the check or by a person | `route_compliance`, `route_human_decision` |
+| Every step, and the human decision with its notes, is written to `audit_logs` | `graph.py` |
+| Only one decision per case at a time | Postgres advisory lock in `api/remediation.py` |
+| Approve and reject need a second key that MCP clients do not hold | `REVIEWER_API_KEY`, **off until set** |
+
 **Skills demonstrated, mapped to the codebase:**
 
 | Area | Where |
@@ -61,6 +81,8 @@ retriever draws from. See `app/mcp/server.py`.
 ```
 riskguard-ai/
 ├── PLAN.md                # full architectural blueprint
+├── CHANGELOG.md            # what changed, and what to do when deploying it
+├── AWS_DEPLOYMENT.md       # deploy history and runbook
 ├── pyproject.toml          # single project; deps grouped [ml] [api] [agent] [mcp] [dev]
 ├── .env.example            # every env var, no values
 ├── Dockerfile               # multi-stage, uvicorn, for Fargate
@@ -69,9 +91,10 @@ riskguard-ai/
 ├── ml/                      # dataset generation, training, inference wrapper
 ├── app/
 │   ├── main.py              # FastAPI app factory + lifespan
+│   ├── auth.py              # API key middleware + reviewer key check
 │   ├── config.py, logging_conf.py, exceptions.py
 │   ├── db/                  # models, engine, the risk-assessment CTE
-│   ├── api/                 # risk.py, remediation.py
+│   ├── api/                 # risk.py, remediation.py, health.py
 │   ├── rag/                 # policy documents + retriever
 │   ├── agent/                # state, nodes, graph, Bedrock LLM wrapper
 │   ├── mcp/                  # FastMCP server: tools + compliance:// resource
@@ -141,6 +164,9 @@ has a complete working client example (`ClientSession` over
 `get_remediation_case(case_id)`, and `resume_remediation_case(case_id, approved, notes)`,
 plus a `compliance://regulations/{state}` resource.
 
+If `API_KEY` is set, every call above also needs `X-API-Key`. If `REVIEWER_API_KEY` is set, approve
+and reject need `X-Reviewer-Key` as well, and `resume_remediation_case` returns a 403 over MCP.
+
 ## Model card (from `ml/artifacts/v1/metrics.json`)
 
 | Metric | Value |
@@ -168,6 +194,7 @@ pytest
 
 - `test_ml_pipeline.py` — trains on a small synthetic sample, asserts metrics/artifacts are well-formed
 - `test_retriever.py` — parent-child RAG retrieval, state-scoping, fallback behavior
+- `test_compliance.py` — the compliance rules and the revision limit, with no database or model
 - `test_agent_graph.py` — the LangGraph workflow end-to-end (happy path, revision loop, human-denial-triggers-revision, max-revisions-exhausted-escalates) against a real database with a **mocked** Anthropic client
 - `test_api.py` — the full HTTP surface via `httpx.AsyncClient` against the real app (real lifespan, real DB, mocked LLM)
 - `test_mcp.py` — the same scenarios as `test_api.py`, driven through the real MCP tools/resource instead of REST, over the real streamable-HTTP protocol (in-process, no real sockets)
@@ -222,30 +249,19 @@ remove.
 Verified both directions: the universal lock installs on Windows with uvloop
 correctly skipped, and resolves to a byte-identical 92-package set on linux.
 
-## Verification notes (this build)
+## Verification notes
 
-Everything above was exercised against a **live Neon Postgres** instance during
-development, including the full HTTP flow (risk assessment → remediation case → agent
-pause → approve → finalize). Two things were **not** live-verified in this environment and
-are worth confirming before treating this as production-ready:
-
-- **Bedrock connectivity** — no AWS credentials were available in the dev environment, so
-  `app/agent/llm.py`'s `AnthropicBedrockMantle` call has only been exercised against the
-  fake client injected via `set_client()` in tests, never against real Bedrock. Run one
-  real request through `draft_remediation_plan` once AWS credentials are configured.
-- **The Docker image** — Docker wasn't installed in the dev environment, so the
-  `Dockerfile` was written carefully (see its comments on why source is copied directly
-  rather than relied on via the pip-installed wheel) but never actually built. Run
-  `docker build -t riskguard-ai .` (after `python ml/train.py`) and smoke-test the
-  container before deploying it.
+The HTTP flow, the Docker image and a real Bedrock call were all verified live in July 2026. See
+[`BUILD_STATUS.md`](./BUILD_STATUS.md) for the record. The changes marked unreleased in
+[`CHANGELOG.md`](./CHANGELOG.md) came later and have not been verified live.
 
 ## Production upgrade notes
 
 - **Checkpointer**: `CHECKPOINTER_BACKEND=memory` (LangGraph `MemorySaver`) is demo-only —
   paused workflows are lost if the process restarts. Set `CHECKPOINTER_BACKEND=postgres` to
   use `langgraph-checkpoint-postgres` against the same Neon database instead
-  (`app/agent/graph.py`'s checkpointer factory already supports both; only the `memory`
-  path has been exercised end-to-end in this build).
+  (the AWS task definition does this). The Docker image runs two workers, so with `memory` an
+  approval can also reach a worker that never saw the case.
 - **RAG retrieval**: the TF-IDF retriever in `app/rag/retriever.py` is a fully-offline mock.
   The production swap is an embedding model + `pgvector` on the same Neon instance — the
   `retrieve_policies()` interface and `ParentChunk` shape are designed to stay the same.
@@ -256,4 +272,4 @@ are worth confirming before treating this as production-ready:
   limits, and the LangGraph human-in-the-loop workflow needs a process that survives
   between requests). Secrets from AWS Secrets Manager → env vars; Bedrock access via the
   task's IAM role (never static keys). `.github/workflows/ci.yml` lints, tests, and builds
-  the image; wire in `docker push` once a container registry is configured.
+  the image, and a merge to `main` deploys it.
