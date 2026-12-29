@@ -6,6 +6,11 @@ Tests that need Postgres have not been run on these changes yet. CI runs them.
 
 ### Changed behaviour
 
+- **The default model is now Claude Sonnet 4.6** (`us.anthropic.claude-sonnet-4-6`). AWS retires
+  Claude Sonnet 4.5 on 2027-04-08 and already refuses it on this project's account. Newer Claude
+  models are not available to the account yet. The live app was switched on 2026-12-29 (task
+  definition `riskguard-ai:3`), and a high-risk demo case reached human review. See "Changing
+  the Bedrock model" in `AWS_DEPLOYMENT.md`.
 - **The compliance check fails closed.** A plan passes only if the rate, forbearance and term
   fields are each present once as a single whole number. Previously a missing or unreadable
   value skipped its cap, and `4,500` was read as `4`. (`app/agent/nodes.py`)

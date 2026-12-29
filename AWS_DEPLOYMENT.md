@@ -49,7 +49,7 @@ GitHub Actions CI  ──build & push──▶  Amazon ECR (riskguard-ai image)
                                             │
                               (outbound, from inside the task)
                               ├──▶ Neon Postgres (external, already set up)
-                              └──▶ Amazon Bedrock (Claude Sonnet 5, same account/region)
+                              └──▶ Amazon Bedrock (Claude Sonnet 4.6, same account/region)
 ```
 
 No NAT Gateway, no private subnets: the Fargate task runs in a **public subnet with a
@@ -225,8 +225,8 @@ before you build anything on top of it, because two things can silently block a 
 2. **Some models require an inference-profile ID, not the bare model ID.** Newer/larger
    models fail on-demand invocation with `ValidationException: ... isn't supported. Retry
    your request with the ID or ARN of an inference profile` unless you use the
-   region-prefixed profile ID (e.g. `us.anthropic.claude-sonnet-4-5-20250929-v1:0` instead
-   of `anthropic.claude-sonnet-4-5-20250929-v1:0`).
+   region-prefixed profile ID (e.g. `us.anthropic.claude-sonnet-4-6` instead of
+   `anthropic.claude-sonnet-4-6`).
 
 Don't assume access — test it directly with a real `invoke-model` call before wiring up
 anything downstream:
@@ -237,20 +237,52 @@ aws bedrock list-inference-profiles --region us-east-1 \
 
 aws bedrock-runtime invoke-model \
   --region us-east-1 \
-  --model-id "us.anthropic.claude-sonnet-4-5-20250929-v1:0" \
+  --model-id "us.anthropic.claude-sonnet-4-6" \
   --content-type application/json --accept application/json \
   --cli-binary-format raw-in-base64-out \
-  --body '{"anthropic_version":"bedrock-2023-05-31","max_tokens":16,"messages":[{"role":"user","content":"Say OK"}]}' \
+  --body '{"anthropic_version":"bedrock-2023-05-31","max_tokens":1000,"messages":[{"role":"user","content":"Say OK"}]}' \
   /tmp/out.json && cat /tmp/out.json
 ```
 
-If that returns a real completion, you're set. On this project, `claude-sonnet-5` and
-`claude-fable-5` were both gated behind AWS Sales approval, while
-`us.anthropic.claude-sonnet-4-5-20250929-v1:0` and
-`us.anthropic.claude-haiku-4-5-20251001-v1:0` worked immediately with no approval step —
-`BEDROCK_MODEL_ID` in `.env`/`.env.example` is set to the Sonnet 4.5 profile ID
-accordingly. If you later get Sonnet 5 approved, switching the model back is a one-line
-env var change (`app/agent/llm.py` just passes `BEDROCK_MODEL_ID` through).
+If that returns a real completion, you're set. Results on this project's account,
+2026-12-29, with a one-line prompt:
+
+- **Work:** `us.anthropic.claude-sonnet-4-6`, `us.anthropic.claude-opus-4-6-v1`,
+  `us.anthropic.claude-haiku-4-5-20251001-v1:0`
+- **"Not available for this account", contact AWS Sales:** every Claude 5 model (Sonnet 5.6
+  included), Opus 4.7 and Opus 4.8
+- **Refused as Legacy and not recently used:** Sonnet 4.5, Opus 4.5 and Opus 4.1
+
+The project launched on Sonnet 4.5 and now targets Sonnet 4.6. A model can appear as
+`ACTIVE` in `list-inference-profiles` and still be refused, so always run the test.
+
+### Changing the Bedrock model
+
+AWS moved Claude Sonnet 4.5 to Legacy on 2026-10-08 and stops it on 2027-04-08
+([AWS lifecycle page](https://docs.aws.amazon.com/bedrock/latest/userguide/model-lifecycle-legacy.html)).
+This account is already refused, because it had not used the model in the last 30 days.
+
+Sonnet 4.6 is Active, with an end of life no sooner than 2027-02-17 and at least six months
+as Legacy first ([model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-4-6.html)).
+Check its status now and then, and ask AWS Sales about a newer model before it turns Legacy.
+
+**Status, 2026-12-29:** steps 1 to 4 below are done for Sonnet 4.6. The live service runs
+`riskguard-ai:3`, and a high-risk demo case was drafted, passed the compliance check and
+reached `AWAITING_HUMAN_REVIEW`. Step 5 is still open: the role keeps the Sonnet 4.5 ARNs.
+Follow the same steps for the next model change.
+
+`BEDROCK_MODEL_ID` in the ECS task definition overrides the default in `app/config.py`, and
+the CI deploy reuses the existing task definition. **Merging code does not change the live
+model.** With an identity that can administer Bedrock, IAM and ECS, in this order:
+
+1. Run the `invoke-model` test above with the new model ID. Stop if it is refused.
+2. Add the new model's two ARNs to the `invoke-bedrock` policy (Step 8). Keep the old
+   model's ARNs for now. `put-role-policy` replaces the whole policy, so send all four.
+3. Register a new task definition revision with the new `BEDROCK_MODEL_ID` and update the
+   service to it.
+4. Run one high-risk case end to end. `ESCALATED` with "Bedrock call failed" means step 1
+   or 2 is incomplete. Going back to the Sonnet 4.5 revision does not restore drafting.
+5. Remove the old model's ARNs from the policy.
 
 **A third, separate gate**: Anthropic requires a one-time "use case details" form per AWS
 account before their models can be invoked *through the Anthropic SDK* — independent of
@@ -275,7 +307,7 @@ ID otherwise) — verify with:
 .venv/Scripts/python.exe -c "
 from anthropic import AnthropicBedrock
 client = AnthropicBedrock(aws_region='us-east-1')
-r = client.messages.create(model='us.anthropic.claude-sonnet-4-5-20250929-v1:0', max_tokens=16, messages=[{'role':'user','content':'Say OK'}])
+r = client.messages.create(model='us.anthropic.claude-sonnet-4-6', max_tokens=1000, messages=[{'role':'user','content':'Say OK'}])
 print(r.content)
 "
 ```
@@ -389,8 +421,8 @@ aws iam put-role-policy --role-name riskguard-task-role \
     "Version":"2012-10-17",
     "Statement":[{"Effect":"Allow","Action":["bedrock:InvokeModel","bedrock:InvokeModelWithResponseStream"],
       "Resource":[
-        "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-4-5-20250929-v1:0",
-        "arn:aws:bedrock:us-east-1:<ACCOUNT_ID>:inference-profile/us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+        "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-4-6",
+        "arn:aws:bedrock:us-east-1:<ACCOUNT_ID>:inference-profile/us.anthropic.claude-sonnet-4-6"
       ]}]
   }'
 ```
@@ -421,7 +453,7 @@ runtime, not at policy-creation time.)
     "portMappings": [{"containerPort": 8000, "protocol": "tcp"}],
     "environment": [
       {"name": "AWS_REGION", "value": "us-east-1"},
-      {"name": "BEDROCK_MODEL_ID", "value": "us.anthropic.claude-sonnet-4-5-20250929-v1:0"},
+      {"name": "BEDROCK_MODEL_ID", "value": "us.anthropic.claude-sonnet-4-6"},
       {"name": "MODEL_ARTIFACT_DIR", "value": "ml/artifacts/v1"},
       {"name": "RISK_TRIGGER_THRESHOLD", "value": "0.70"},
       {"name": "CHECKPOINTER_BACKEND", "value": "postgres"},
