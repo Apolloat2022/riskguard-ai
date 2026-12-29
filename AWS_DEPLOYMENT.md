@@ -266,6 +266,11 @@ Sonnet 4.6 is Active, with an end of life no sooner than 2027-02-17 and at least
 as Legacy first ([model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-4-6.html)).
 Check its status now and then, and ask AWS Sales about a newer model before it turns Legacy.
 
+**Status, 2026-12-29:** steps 1 to 4 below are done for Sonnet 4.6. The live service runs
+`riskguard-ai:3`, and a high-risk demo case was drafted, passed the compliance check and
+reached `AWAITING_HUMAN_REVIEW`. Step 5 is still open: the role keeps the Sonnet 4.5 ARNs.
+Follow the same steps for the next model change.
+
 `BEDROCK_MODEL_ID` in the ECS task definition overrides the default in `app/config.py`, and
 the CI deploy reuses the existing task definition. **Merging code does not change the live
 model.** With an identity that can administer Bedrock, IAM and ECS, in this order:
