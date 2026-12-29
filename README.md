@@ -3,7 +3,7 @@
 Enterprise risk analytics & automated remediation platform. Scores loan customers for
 default risk with a trained XGBoost pipeline, and for high-risk customers, kicks off a
 stateful LangGraph agent that retrieves the applicable policy documents (parent-child RAG),
-drafts a remediation plan via Claude Sonnet 4.5 (Amazon Bedrock, set by `BEDROCK_MODEL_ID`), runs it through a
+drafts a remediation plan via Claude Sonnet 5.6 (Amazon Bedrock, set by `BEDROCK_MODEL_ID`), runs it through a
 deterministic compliance check, and pauses for human (compliance-officer) sign-off before
 finalizing. The same workflow is also exposed as an MCP server, so any MCP-speaking AI
 client (Claude Desktop, Cursor, etc.) can call it directly instead of going through the
@@ -26,7 +26,7 @@ See [`PLAN.md`](./PLAN.md) for the full architectural blueprint this was built f
 │  - impute/scale   │           │  assessment/{id}     │            │ A. retrieve_context     │
 │  - class imbal.   │           │        │             │            │    (parent-child RAG)   │
 │  - XGBoost        │           │   CTE query          │            │ B. plan_remediation     │
-│  - F1/P/R/ROC-AUC │           │        │             │            │    (Bedrock Sonnet 4.5) │
+│  - F1/P/R/ROC-AUC │           │        │             │            │    (Bedrock Sonnet 5.6) │
 └──────────────────┘           │   Neon Postgres      │◀──────────│ C. compliance_check     │
                                 │  - customers         │  persist   │ D. human_review         │
                                 │  - risk_assessments  │  state +   │    ⏸ interrupt()        │

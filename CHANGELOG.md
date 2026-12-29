@@ -6,6 +6,10 @@ Tests that need Postgres have not been run on these changes yet. CI runs them.
 
 ### Changed behaviour
 
+- **The default model is now Claude Sonnet 5.6** (`us.anthropic.claude-sonnet-5-6`), because AWS
+  retires Claude Sonnet 4.5 on 2027-04-08. The output limit rises from 4,096 to 16,000 tokens to
+  leave room for the model's thinking. The live app keeps its old model until the AWS settings
+  change: see "Changing the Bedrock model" in `AWS_DEPLOYMENT.md`. Not yet tested on Bedrock.
 - **The compliance check fails closed.** A plan passes only if the rate, forbearance and term
   fields are each present once as a single whole number. Previously a missing or unreadable
   value skipped its cap, and `4,500` was read as `4`. (`app/agent/nodes.py`)

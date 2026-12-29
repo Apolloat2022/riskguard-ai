@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     # not a bare "anthropic.<model>" ID. Keep this in sync with .env.example
     # and task-def.json; a mismatch here only surfaces at the first Bedrock
     # call, long after startup.
-    bedrock_model_id: str = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+    bedrock_model_id: str = "us.anthropic.claude-sonnet-5-6"
 
     model_artifact_dir: Path = Path("ml/artifacts/v1")
 

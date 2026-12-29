@@ -4,7 +4,12 @@ The client is resolved lazily (not at import time — no network/credential
 lookup just from importing this module) and can be swapped for a fake via
 set_client(), which is how tests/test_agent_graph.py exercises the graph
 without a real Bedrock call. No temperature/top_p/top_k or assistant prefill
-— both are rejected by Claude Sonnet 5 (see PLAN.md section 0.2).
+— Claude Sonnet 5 and later reject both (see PLAN.md section 0.2).
+
+Claude Sonnet 5.6 always thinks before it answers. `effort` is left unset on
+purpose: its default there is `medium`, the recommended starting point, and
+Claude Sonnet 4.5 rejects the field, so this code runs on either model while
+BEDROCK_MODEL_ID is being switched over.
 """
 
 from __future__ import annotations
@@ -37,6 +42,10 @@ TERM_EXTENSION_MONTHS: <integer months, 0 if none proposed>
 POLICY_CITATION: <the clause heading(s) you relied on>
 SUMMARY: <a short, customer-facing explanation of the plan, one or two sentences>
 """
+
+# Thinking tokens count towards this limit, so it is far above what the five-line
+# answer needs. Too low, and the answer comes back empty or cut off.
+_MAX_TOKENS = 16000
 
 _RETRYABLE_EXCEPTIONS = (anthropic.APITimeoutError, anthropic.RateLimitError, anthropic.APIStatusError)
 
@@ -108,7 +117,7 @@ def draft_remediation_plan(
         try:
             response = client.messages.create(
                 model=settings.bedrock_model_id,
-                max_tokens=4096,
+                max_tokens=_MAX_TOKENS,
                 system=REMEDIATION_SYSTEM_PROMPT,
                 messages=[{"role": "user", "content": prompt}],
             )
