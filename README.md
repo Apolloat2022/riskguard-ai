@@ -64,7 +64,7 @@ retrieve_context → plan_remediation → compliance_check ─ passed ───�
 | 3 revisions in total, whether asked for by the check or by a person | `route_compliance`, `route_human_decision` |
 | Every step, and the human decision with its notes, is written to `audit_logs` | `graph.py` |
 | Only one decision per case at a time | Postgres advisory lock in `api/remediation.py` |
-| Approve and reject need a second key that MCP clients do not hold | `REVIEWER_API_KEY`, **off until set** |
+| Approve and reject need a second key that MCP clients do not hold | `REVIEWER_API_KEY`, off until set (**on** in the live app) |
 
 **Skills demonstrated, mapped to the codebase:**
 
@@ -171,7 +171,8 @@ and reject need `X-Reviewer-Key` as well, and `resume_remediation_case` returns 
 
 The deployed API is at `http://riskguard-alb-143265901.us-east-1.elb.amazonaws.com`.
 `/docs` (Swagger UI) and `/openapi.json` are public so the API can be browsed; every
-endpoint they list still requires the API key.
+endpoint they list still requires the API key, and approve and reject also require the
+reviewer key.
 
 **Get the API key.** It lives in AWS Secrets Manager (us-east-1) as
 `riskguard-ai/api-key` — the ECS task injects it as `API_KEY`. Console: Secrets Manager →
@@ -183,11 +184,16 @@ aws secretsmanager get-secret-value --secret-id riskguard-ai/api-key   --region 
 
 This is *not* an AWS access key — never paste AWS credentials into Swagger.
 
+**Get the reviewer key** (needed only for step 4). It is a separate secret,
+`riskguard-ai/reviewer-api-key`; retrieve it the same way. Give it to human reviewers only.
+An MCP client or other AI agent that holds it could approve its own plan.
+
 **Walk the flow:**
 
 1. Open `/docs` → **Authorize** → paste the key into `APIKeyHeader (apiKey)` →
-   **Authorize** → **Close**. The padlock icons now show locked; Swagger sends it as
-   `X-API-Key` on every call.
+   **Authorize**. To approve or reject later, also paste the reviewer key into
+   `ReviewerKey (apiKey)` → **Authorize**. Then **Close**. Swagger sends them as `X-API-Key`
+   and `X-Reviewer-Key`.
 2. `POST /api/v1/risk-assessment/{customer_id}` → **Try it out** → `28` → **Execute**.
    Expect `risk_flag: "CRITICAL"`, `default_probability` ≈ 0.99 and a
    `remediation_case_id` — copy it. (High-risk seeded customers: 7, 14, 21, 28, 35, 42, 49;
@@ -195,7 +201,7 @@ This is *not* an AWS access key — never paste AWS credentials into Swagger.
 3. `GET /api/v1/remediation/{case_id}` with that ID. The agent runs in the background
    (policy retrieval → Bedrock draft → compliance check), so re-execute every ~15 s until
    `status` is `AWAITING_HUMAN_REVIEW`; `remediation_plan` then holds the drafted plan.
-4. Decide as the compliance officer — either:
+4. Decide as the compliance officer (this needs the reviewer key) — either:
    - `POST /api/v1/remediation/{case_id}/approve` → `status: "APPROVED"`, `resolved_at` set.
    - `POST /api/v1/remediation/{case_id}/reject` with body `{"notes": "Shorten the term
      extension."}` → the agent redrafts with your notes and the case returns to review
@@ -211,13 +217,15 @@ Each step-2 execute opens a new case, so the flow is repeatable.
 | Response | Meaning |
 |---|---|
 | `401 unauthorized` | Key missing or mistyped (watch for a trailing space/newline) — re-Authorize. |
+| `403` on approve/reject | Reviewer key missing or wrong. The normal API key does not work here. |
 | `404` on step 2 | No such customer; the seeded IDs are 1–50. |
 | `404` on step 3 | Case ID mistyped. |
 | `409` on approve/reject | Case isn't in `AWAITING_HUMAN_REVIEW` yet (still drafting) or was already decided — check step 3. |
 | `status: "ESCALATED"` | The agent gave up: the Bedrock call failed/timed out, or compliance rejected the draft. `compliance_notes` says which; CloudWatch logs have details. |
 
 The `curl` demo above targets a local run with `API_KEY` unset. Against the deployed API,
-add `-H "X-API-Key: $API_KEY"` to each call.
+add `-H "X-API-Key: $API_KEY"` to each call, and `-H "X-Reviewer-Key: $REVIEWER_API_KEY"` to
+approve and reject.
 
 ## Model card (from `ml/artifacts/v1/metrics.json`)
 

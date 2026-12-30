@@ -35,5 +35,6 @@ Tests that need Postgres have not been run on these changes yet. CI runs them.
 
 ### To deploy
 
-Merging to `main` deploys to AWS. No schema change is needed. To turn on reviewer separation, add
-`REVIEWER_API_KEY` to the task definition as a secret.
+Merging to `main` deploys to AWS. No schema change is needed. Reviewer
+separation is on in the live app since 2026-12-29 (`riskguard-ai:4`). To turn it on elsewhere, add
+`REVIEWER_API_KEY` to the task definition as a secret; see Steps 6, 8 and 9 in `AWS_DEPLOYMENT.md`.
