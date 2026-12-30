@@ -75,7 +75,7 @@ Everything through Step 12 is done and confirmed in AWS account `924056189531`
 | Bedrock access | verified live (see Step 4) |
 | ECR repo + image | `924056189531.dkr.ecr.us-east-1.amazonaws.com/riskguard-ai:latest` pushed |
 | `riskguard-execution-role`, `riskguard-task-role` | created (Step 8) |
-| Secrets Manager | `riskguard-ai/database-url` created |
+| Secrets Manager | `riskguard-ai/database-url`, `riskguard-ai/api-key`, `riskguard-ai/reviewer-api-key` created |
 | Task definition | `riskguard-ai:1` registered |
 | ECS cluster | `riskguard-cluster` created (hit and fixed two setup issues below) |
 | ECS service | `riskguard-ai-service-2wgi0kru` — **stable, 1/1 running, healthy** |
@@ -357,7 +357,21 @@ Secrets Manager and reference it from the task definition instead.
 aws secretsmanager create-secret \
   --name riskguard-ai/database-url \
   --secret-string "postgresql+asyncpg://<user>:<pass>@<host>/riskguard?ssl=require"
+
+# Two different random keys. $(...) keeps them out of your shell history.
+aws secretsmanager create-secret --name riskguard-ai/api-key \
+  --secret-string "$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+aws secretsmanager create-secret --name riskguard-ai/reviewer-api-key \
+  --secret-string "$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
 ```
+
+- `API_KEY` protects every endpoint except the health check and API docs. Without it, the
+  API is open to anyone.
+- `REVIEWER_API_KEY` is also required to approve or reject a plan. Without it, an AI client
+  that holds `API_KEY` can approve its own plan. Give it to human reviewers only.
+
+ECS reads secrets only when a task starts. After changing one, run
+`aws ecs update-service --cluster riskguard-cluster --service <SERVICE_NAME> --force-new-deployment`.
 
 The other env vars (`AWS_REGION`, `BEDROCK_MODEL_ID`, `MODEL_ARTIFACT_DIR`,
 `RISK_TRIGGER_THRESHOLD`, `CHECKPOINTER_BACKEND`, `LOG_LEVEL`) aren't secrets — they go as
@@ -402,12 +416,18 @@ aws iam create-role --role-name riskguard-execution-role \
 aws iam attach-role-policy --role-name riskguard-execution-role \
   --policy-arn arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
 aws iam put-role-policy --role-name riskguard-execution-role \
-  --policy-name read-db-secret \
+  --policy-name read-app-secrets \
   --policy-document '{
     "Version":"2012-10-17",
     "Statement":[{"Effect":"Allow","Action":"secretsmanager:GetSecretValue",
-      "Resource":"arn:aws:secretsmanager:us-east-1:<ACCOUNT_ID>:secret:riskguard-ai/database-url-*"}]
+      "Resource":[
+        "arn:aws:secretsmanager:us-east-1:<ACCOUNT_ID>:secret:riskguard-ai/database-url-*",
+        "arn:aws:secretsmanager:us-east-1:<ACCOUNT_ID>:secret:riskguard-ai/api-key-*",
+        "arn:aws:secretsmanager:us-east-1:<ACCOUNT_ID>:secret:riskguard-ai/reviewer-api-key-*"
+      ]}]
   }'
+# (The live role has one policy per secret instead: read-db-secret, read-api-key-secret
+# and read-reviewer-key-secret. The effect is the same.)
 
 # Task role — this is the one that lets app/agent/llm.py call Bedrock with no static keys
 aws iam create-role --role-name riskguard-task-role \
@@ -460,7 +480,9 @@ runtime, not at policy-creation time.)
       {"name": "LOG_LEVEL", "value": "INFO"}
     ],
     "secrets": [
-      {"name": "DATABASE_URL", "valueFrom": "arn:aws:secretsmanager:us-east-1:<ACCOUNT_ID>:secret:riskguard-ai/database-url"}
+      {"name": "DATABASE_URL", "valueFrom": "arn:aws:secretsmanager:us-east-1:<ACCOUNT_ID>:secret:riskguard-ai/database-url"},
+      {"name": "API_KEY", "valueFrom": "arn:aws:secretsmanager:us-east-1:<ACCOUNT_ID>:secret:riskguard-ai/api-key"},
+      {"name": "REVIEWER_API_KEY", "valueFrom": "arn:aws:secretsmanager:us-east-1:<ACCOUNT_ID>:secret:riskguard-ai/reviewer-api-key"}
     ],
     "logConfiguration": {
       "logDriver": "awslogs",
